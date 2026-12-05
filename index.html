@@ -97,6 +97,9 @@ button:focus-visible, input:focus-visible, summary:focus-visible { outline: 3px 
 .b1 { color: var(--leaf); background: var(--leaf-soft); }
 .b2 { color: var(--amber); background: var(--amber-soft); }
 .b4 { color: var(--blue); background: var(--blue-soft); }
+.bp { color: var(--accent); background: var(--accent-soft); }
+.phrase-list .row .en { font-size: 20px; }
+.more-btn { align-self: flex-start; }
 .empty { padding: 20px 16px; color: var(--muted); text-align: center; }
 
 /* 單字詳情 */
@@ -250,7 +253,8 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 (async () => {
   "use strict";
   const DATA_URL = "data/dict-v1.json";
-  const APP_VERSION = "1.2.3";   // 和 sw.js 的 VERSION 一致
+  const PHRASE_URL = "data/phrases-v1.json";
+  const APP_VERSION = "1.3.0";   // 和 sw.js 的 VERSION 一致
   // ---------- 資料 ----------
   const app0 = document.getElementById("app");
   app0.innerHTML = `<div class="loading"><span class="big">📖</span>字典載入中…<br><span class="note">第一次打開需要下載約 1 MB，之後就能離線使用</span></div>`;
@@ -274,6 +278,36 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
   const TOPIC_WORDS = new Map(TOPICS.map(t => [t.id, []]));
   SORTED.forEach(e => e.t.forEach(id => TOPIC_WORDS.get(id)?.push(e)));
   let offlineReady = false;
+
+  // ---------- 片語 ----------
+  const PHRASES = [];                 // 依常用分數由高到低
+  const PHRASES_BY_TOKEN = new Map(); // 字 → 含有這個字的片語
+  let phrasesReady = false;
+  const LEMMA_OF = q => { const i = FORMS[q]; return i != null ? WORDS[i].lc : q; };
+  function addPhrases(list) {
+    for (const [w, zh, more, score] of list) {
+      const lc = w.toLowerCase();
+      if (BY_LC.has(lc)) continue;
+      const e = { w, lc, ph: "", zh, senses: [], lv: 0, t: [], more: more ? more.split("\n") : [], rank: 1e6 - score * 1000, forms: "", phrase: true, score };
+      WORDS.push(e); BY_LC.set(lc, e); PHRASES.push(e);
+      for (const tok of new Set(lc.split(" "))) {
+        if (!PHRASES_BY_TOKEN.has(tok)) PHRASES_BY_TOKEN.set(tok, []);
+        PHRASES_BY_TOKEN.get(tok).push(e);
+      }
+    }
+  }
+  // 含有某個字（或它的原形）的片語，常用的排前面
+  function phrasesWith(word) {
+    const lc = word.toLowerCase();
+    const keys = new Set([lc, LEMMA_OF(lc)]);
+    const seen = new Set(), out = [];
+    for (const k of keys) for (const e of PHRASES_BY_TOKEN.get(k) || []) if (!seen.has(e)) { seen.add(e); out.push(e); }
+    return out.sort((a, b) => b.score - a.score || a.lc.length - b.lc.length);
+  }
+  const phrasesLoaded = fetch(PHRASE_URL)
+    .then(r => r.ok ? r.json() : Promise.reject(new Error("HTTP " + r.status)))
+    .then(d => { addPhrases(d.phrases); phrasesReady = true; })
+    .catch(() => {});
   const LEVELS = [
     { bit: 1, name: "基本 1200", short: "基本", emo: "🟢", desc: "國中小必學核心字（國小程度）" },
     { bit: 2, name: "進階 2000", short: "2000", emo: "🟡", desc: "教育部 2000 字中的其他常用字" },
@@ -405,7 +439,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
     for (let r = 0; r < rounds; r++) {
       letters.forEach(([ch, i], k) => steps.push({
         text: letterText(ch), lang, rate,
-        pause: k === letters.length - 1 ? (r < rounds - 1 ? 0.8 : pauseEnd) : pause,
+        pause: k === letters.length - 1 ? (r < rounds - 1 ? 0.8 : pauseEnd) : (/\s/.test(w[i + 1] || "") ? Math.max(pause, 0.6) : pause),
         onStart: () => setTiles(tilesId, "letter", i),
       }));
     }
@@ -447,7 +481,12 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
     q = q.trim().toLowerCase(); if (!q) return [];
     const out = [];
     const fi = FORMS[q];
-    const fe = fi != null ? WORDS[fi] : null;
+    let fe = fi != null ? WORDS[fi] : null;
+    if (!fe && q.includes(" ") && !BY_LC.has(q)) {
+      // 片語裡的字是變化形時，換回原形再找一次（looked after → look after）
+      const base = q.split(/\s+/).map(LEMMA_OF).join(" ");
+      if (base !== q && BY_LC.has(base)) fe = BY_LC.get(base);
+    }
     if (fe) out.push({ e: fe, from: q });
     const hits = WORDS.filter(e => e !== fe && e.lc.startsWith(q));
     // 完全相同 → 基本字 → 字表內 → 短的字 → 常用的字
@@ -482,7 +521,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
     return hits.slice(0, 6).map(h => h[1]);
   }
   function rowHTML(e, extra = "", attrs = "") {
-    return `<button class="row" data-word="${esc(e.w)}" ${attrs}><span class="en">${esc(e.w)}</span><span class="zh">${extra || esc(e.zh)}</span>${badges(e.lv)}</button>`;
+    return `<button class="row" data-word="${esc(e.w)}" ${attrs}><span class="en">${esc(e.w)}</span><span class="zh">${extra || esc(e.zh)}</span>${e.phrase ? `<span class="badges"><span class="b bp">片語</span></span>` : badges(e.lv)}</button>`;
   }
   function renderSearch() {
     app.innerHTML = `${bar("兒童英漢字典", { right: `${offlineReady ? `<span class="pill ok">✓ 可離線</span>` : ""}` })}
@@ -499,19 +538,25 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
         box.innerHTML = `<div class="view">
           ${recent.length ? `<div class="section-title">最近查過</div><div class="chips">${recent.map(w => `<button class="chip" data-word="${esc(w)}">${esc(w)}</button>`).join("")}</div>` : ""}
           <div class="section-title">試試看</div>
-          <div class="chips">${["apple", "elephant", "beautiful", "went", "children", "ice cream", "Wednesday"].map(w => `<button class="chip" data-q="${esc(w)}">${esc(w)}</button>`).join("")}</div>
-          <p class="note">共收錄 ${WORDS.length.toLocaleString()} 個字：教育部 2000 字、全民英檢初級，以及常用 2 萬字。輸入變化形（例如 went、children）會自動找到原形。</p>
+          <div class="chips">${["apple", "elephant", "beautiful", "went", "children", "look after", "take care of"].map(w => `<button class="chip" data-q="${esc(w)}">${esc(w)}</button>`).join("")}</div>
+          <p class="note">共收錄 ${WORDS.length.toLocaleString()} 個字：教育部 2000 字、全民英檢初級，以及常用 2 萬字。輸入變化形（例如 went、children）會自動找到原形，也可以查片語（例如 look after、take care of）。</p>
         </div>`;
         return;
       }
       const r = search(state.query);
-      box.innerHTML = r.length ? `<div class="list">${r.map(({ e, from }) => rowHTML(e, from ? `<span class="from">${esc(from)} → 原形</span>　${esc(e.zh)}` : "", from ? `data-from="${esc(from)}"` : "")).join("")}</div>`
+      const qq = state.query.trim().toLowerCase();
+      const shown = new Set(r.map(x => x.e));
+      const rel = !qq.includes(" ") && qq.length >= 2 ? phrasesWith(qq).filter(e => !shown.has(e)).slice(0, 8) : [];
+      const relHTML = rel.length ? `<div class="section-title" style="margin-top:12px">含有「${esc(qq)}」的片語</div><div class="list phrase-list">${rel.map(e => rowHTML(e)).join("")}</div>` : "";
+      box.innerHTML = r.length ? `<div class="list">${r.map(({ e, from }) => rowHTML(e, from ? `<span class="from">${esc(from)} → ${e.phrase ? "片語" : "原形"}</span>　${esc(e.zh)}` : "", from ? `data-from="${esc(from)}"` : "")).join("")}</div>${relHTML}`
         : `<div class="list"><div class="empty">字典裡找不到「${esc(state.query)}」<br>檢查一下拼字，或少打幾個字母試試</div></div>${(() => {
             const sug = suggest(state.query);
-            return sug.length ? `<div class="section-title" style="margin-top:12px">你是不是要找</div><div class="list">${sug.map(e => rowHTML(e)).join("")}</div>` : "";
+            return (sug.length ? `<div class="section-title" style="margin-top:12px">你是不是要找</div><div class="list">${sug.map(e => rowHTML(e)).join("")}</div>` : "") + relHTML;
           })()}`;
     };
     q.addEventListener("input", () => { state.query = q.value; paint(); });
+    // 片語資料晚一點才載入好時，重畫一次搜尋結果
+    if (!phrasesReady) phrasesLoaded.then(() => { if (document.getElementById("results") && state.query.trim()) paint(); });
     document.getElementById("clear").onclick = () => { state.query = ""; q.value = ""; paint(); q.focus(); };
     app.onclick = ev => {
       const t = ev.target.closest("[data-word],[data-q]"); if (!t) return;
@@ -530,8 +575,8 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
       <div class="view">
         <section class="hero">
           <div class="word">${esc(e.w)}</div>
-          <div class="metaline">${e.ph ? `<span class="phon">/${esc(e.ph)}/</span>` : ""}${badges(e.lv)}</div>
-          ${p.from ? `<div class="inflect">你查的 <b>${esc(p.from)}</b> 是 <b>${esc(e.w)}</b> 的變化形</div>` : ""}
+          <div class="metaline">${e.ph ? `<span class="phon">/${esc(e.ph)}/</span>` : ""}${e.phrase ? `<span class="badges"><span class="b bp">片語</span></span>` : badges(e.lv)}</div>
+          ${p.from ? `<div class="inflect">你查的 <b>${esc(p.from)}</b> ${e.phrase ? "就是片語" : "是"} <b>${esc(e.w)}</b> ${e.phrase ? "（換成原形）" : "的變化形"}</div>` : ""}
           ${tilesHTML(e.w, "tiles")}
           <div class="actions">
             <button class="btn say" id="say"><span class="ico">🔊</span>發音</button>
@@ -548,6 +593,17 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
           ${(e.senses.length === 1 && e.senses[0][1] === e.zh ? [] : e.senses).map(([pos, zh]) => `<div class="sense"><span class="pos">${esc(pos)}</span><span>${esc(zh)}</span></div>`).join("")}
         </section>
         ${topics.length ? `<div class="chips">${topics.map(t => `<button class="chip zh" data-topic="${t.id}">${t.emoji} ${esc(t.name)}</button>`).join("")}</div>` : ""}
+        ${(() => {
+          if (e.phrase) return "";
+          const ph = phrasesWith(e.w);
+          if (!ph.length) return "";
+          const top = ph.filter(x => x.score >= 3).slice(0, 6);
+          const first = top.length ? top : ph.slice(0, 3);
+          return `<section class="card"><b>常用片語</b>
+            <div class="list phrase-list" id="phrows">${first.map(x => rowHTML(x)).join("")}</div>
+            ${ph.length > first.length ? `<button class="tbtn more-btn" id="morephrases">看全部 ${ph.length} 個片語</button>` : ""}
+          </section>`;
+        })()}
         ${e.forms ? `<details class="fold"><summary>變化形</summary><div class="inner"><div>${esc(e.forms)}</div></div></details>` : ""}
         ${e.more.length ? `<details class="fold"><summary>更多意思</summary><div class="inner">${e.more.map(l => `<div>${esc(l)}</div>`).join("")}<div class="src">來源：ECDICT（簡轉繁）。意思比較多，給大人參考。</div></div></details>` : ""}
       </div>`;
@@ -565,7 +621,14 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
     };
     bindSpeedSeg("speedseg");
     bindRepeatSeg("repeatseg");
-    app.onclick = ev => { const t = ev.target.closest("[data-topic]"); if (t) { state.tab = "book"; state.stack.book = [{ type: "list", kind: "topic", id: +t.dataset.topic }]; Speech.stop(); render(); window.scrollTo(0, 0); } };
+    const mp = document.getElementById("morephrases");
+    if (mp) mp.onclick = () => { document.getElementById("phrows").innerHTML = phrasesWith(e.w).map(x => rowHTML(x)).join(""); mp.remove(); };
+    // 片語資料還沒載入好時，載入後重畫一次（才會出現「常用片語」）
+    if (!phrasesReady && !e.phrase) phrasesLoaded.then(() => { if (top() === p) { const y = window.scrollY; render(); window.scrollTo(0, y); } });
+    app.onclick = ev => {
+      const w = ev.target.closest(".phrase-list [data-word]");
+      if (w) { Speech.stop(); openWord(w.dataset.word); return; }
+      const t = ev.target.closest("[data-topic]"); if (t) { state.tab = "book"; state.stack.book = [{ type: "list", kind: "topic", id: +t.dataset.topic }]; Speech.stop(); render(); window.scrollTo(0, 0); } };
   }
 
   // 單字本
